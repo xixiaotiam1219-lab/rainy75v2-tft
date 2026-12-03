@@ -4,9 +4,9 @@
 
 ## 完整包安装
 
-下载[公开版安装 ZIP](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/download/v0.2.0-alpha.10/rainy75v2-bongocat-windows-x64.zip)，解压后双击「点我安装.cmd」。用 USB 有线连接键盘，退出 WOBHub 和歌词后台，点「开始安装」。浏览器弹出设备列表时，选页面提示的设备。
+解压后用 Chrome 或 Edge 打开 `install.html`。用 USB 有线连接键盘，退出 WOBHub 和歌词后台，在页面勾选确认项并点「开始安装」。浏览器弹出设备列表时，选页面提示的设备。[下载公开版安装 ZIP](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/download/v0.2.0-alpha.11/rainy75v2-bongocat-windows-x64.zip)
 
-软件包自带 0.63-beta1、0.64、0.71 的定制主控、基础屏幕固件、白猫固件和 S1 GIF。安装器会复用兼容主控，并在写入白猫固件前核对 1024 KiB／系列 13 的屏幕。完整固件 BIN 和清单也可在 ZIP 的「固件」目录找到。
+安装页自带 0.63-beta1、0.64、0.71 的定制主控、基础屏幕固件、白猫固件和 S1 GIF。安装器会复用兼容主控，并在写入白猫固件前核对 1024 KiB／系列 13 的屏幕。需要手动写入时，定制固件与恢复包的「定制固件/ipsBongo」目录提供白猫固件 BIN、清单和配套 GIF。[下载定制固件与恢复 ZIP](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/download/v0.2.0-alpha.11/rainy75v2-custom-firmware-and-recovery.zip)
 
 发布包的白猫、粉色肉垫和斜桌沿与 README 截图一致。按键高亮使用猫面向键盘的方向键映射。
 
@@ -37,7 +37,7 @@ python tools/test_keymap_pet.py --build build/bongo --preview build/bongo/previe
 
 ## 安装本地构建
 
-1. 准备已装兼容主控和普通屏幕固件的 Rainy75 V2。原厂设备可以先装[桌宠与按键版](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/tag/v0.2.0-alpha.10)。
+1. 准备已装兼容主控和普通屏幕固件的 Rainy75 V2。原厂设备可以先装[桌宠与按键版](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/tag/v0.2.0-alpha.11)。
 2. 下载[独立的 Bongo Cat 构建与安装 ZIP](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/tag/bongo-cat-v1)。用 Chrome 或 Edge 打开「安装白猫.html」，选择构建输出目录 `build/bongo`。如果浏览器限制直接打开本地文件，在解压目录运行 `python -m http.server 8765 --bind 127.0.0.1`，再通过浏览器打开 `http://127.0.0.1:8765` 并选择安装页。
 3. USB 有线连接，退出 WOBHub 和歌词后台。点「开始安装」，选正常键盘。安装页会检查 1024 KiB、系列 13 的 AT32F435，提示选择屏幕升级设备（`0x3078`），写入并校验固件。
 4. 等键盘重新出现，点「连接键盘并写入素材」。安装页会核对屏幕标识 `0x4247`，再传配套 GIF。若小屏仍显示原厂界面，可在 WOBHub 选择 GIF 槽位 1。

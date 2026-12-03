@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -78,8 +79,8 @@ function fakeHid({ version, hasFont = false }) {
   window.hidTrace = trace;
 }
 
-async function checkBridge(app, edition, data) {
-  const child = spawn(process.execPath, [path.join(app, 'desktop', 'bridge.cjs'), '--demo'], {
+async function checkBridge(app, edition, data, nodeExecutable = process.execPath) {
+  const child = spawn(nodeExecutable, [path.join(app, 'desktop', 'bridge.cjs'), '--demo'], {
     env: { ...process.env, RAINY75_DATA: data }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
   });
   const exit = once(child, 'exit');
@@ -135,7 +136,8 @@ async function launchFromBatch(dir, scratch, codePage) {
   const registry = path.join(dir, 'test-registry.json');
   const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/v:on', '/s', '/c', command], {
     cwd: dir, windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, RAINY75_REGISTRY: registry, RAINY75_STARTUP_DIR: path.join(scratch, 'startup'),
+    env: { ...process.env, LOCALAPPDATA: path.join(scratch, 'localappdata'),
+      RAINY75_REGISTRY: registry, RAINY75_STARTUP_DIR: path.join(scratch, 'startup'),
       NODE_OPTIONS: `--require "${browserStub.replaceAll('\\', '/')}"` }
   });
   const exit = once(child, 'exit');
@@ -154,7 +156,8 @@ async function launchFromBatch(dir, scratch, codePage) {
     if (url) assert.equal(code, 0, output);
   };
   try {
-    for (let i = 0; i < 100 && child.exitCode === null; i++) {
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline && child.exitCode === null) {
       url = /^URL=(http:\/\/127\.0\.0\.1:\d+\/)\r?$/m.exec(output)?.[1];
       if (url) break;
       await delay(50);
@@ -178,18 +181,45 @@ const browser = await chromium.launch({
 const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'rainy75-edition-test-'));
 try {
   const names = ['keys', 'lyrics-classic', 'lyrics-caption', 'lyrics-focus', 'lyrics-double', 'lyrics-cover'];
+  const sharedNode = path.join(scratch, 'localappdata', 'Rainy75V2-TFT', 'runtime', 'node-v24.11.0-win-x64', 'node.exe');
+  let cachedAt;
   for (const [index, name] of names.entries()) {
     const dir = path.join(scratch, `安装包 & 测试 (!)`, name);
     await fs.cp(path.join(editionRoot, name), dir, { recursive: true });
     const app = path.join(dir, 'app');
-    const edition = JSON.parse(await fs.readFile(path.join(app, 'edition.json'), 'utf8'));
-    const gui = process.platform === 'win32'
+    const htmlPath = path.join(dir, 'install.html');
+    const html = await fs.readFile(htmlPath, 'utf8');
+    const embedded = JSON.parse(/id="rainy75-release-bundle"[^>]*>([^<]+)/.exec(html)[1]);
+    const edition = embedded.edition;
+    const gui = edition.offline ? { url: pathToFileURL(htmlPath).href, close: async () => {} } : process.platform === 'win32'
       ? await launchFromBatch(dir, scratch, [936, 437, 65001][index % 3])
       : await startGuiServer({
-        htmlPath: path.join(dir, 'install.html'), desktopDir: path.join(app, 'desktop'),
+        htmlPath, desktopDir: path.join(app, 'desktop'),
         dataDir: path.join(scratch, name + '-gui'), startupDir: null, port: 0
       });
+    let nodeExecutable = process.execPath;
     try {
+      if (edition.offline) {
+        const page = await browser.newPage();
+        await page.goto(gui.url);
+        assert(await page.evaluate(() => isSecureContext && typeof navigator.hid?.requestDevice === 'function'));
+        await page.close();
+      } else if (process.platform === 'win32' && (await fs.readdir(path.join(app, 'desktop'))).includes('edition-bootstrap.ps1')) {
+        nodeExecutable = sharedNode;
+        const { mtimeMs } = await fs.stat(sharedNode);
+        if (cachedAt !== undefined) assert.equal(mtimeMs, cachedAt, 'Runtime cache should be reused');
+        cachedAt = mtimeMs;
+        const setStartup = enabled => fetch(gui.url + 'api/background/startup', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled })
+        });
+        const start = await setStartup(true);
+        assert.equal(start.status, 200, await start.text());
+        const startupFile = path.join(scratch, 'startup', 'Rainy75V2-TFT-Lyrics.vbs');
+        assert((await fs.readFile(startupFile, 'utf16le')).includes(sharedNode));
+        const stop = await setStartup(false);
+        assert.equal(stop.status, 200, await stop.text());
+        await assert.rejects(fs.access(startupFile), { code: 'ENOENT' });
+      }
       for (const version of name === 'keys' ? [71, 72] : [71]) {
         const page = await browser.newPage();
         const errors = [];
@@ -198,6 +228,12 @@ try {
         await page.goto(gui.url);
         await page.getByRole('heading', { name: edition.title }).waitFor();
         assert(await page.locator('#preview').evaluate(img => img.decode().then(() => img.naturalWidth > 0)));
+        if (edition.offline) {
+          await page.getByRole('button', { name: '开始安装' }).click();
+          await page.getByRole('alert').filter({ hasText: '勾选' }).waitFor();
+          assert.deepEqual(await page.evaluate(() => window.hidTrace), []);
+          await page.locator('#offline-ready').check();
+        }
         await page.getByRole('button', { name: '开始安装' }).click();
         if (version === 71) {
           await page.getByRole('button', { name: '连接键盘升级设备' }).click();
@@ -216,6 +252,7 @@ try {
         const page = await browser.newPage();
         await page.addInitScript(fakeHid, { version: 71, hasFont: true });
         await page.goto(gui.url);
+        if (edition.offline) await page.locator('#offline-ready').check();
         await page.getByText('删除屏内字库', { exact: true }).click();
         page.once('dialog', dialog => dialog.dismiss());
         await page.getByRole('button', { name: '删除字库', exact: true }).click();
@@ -228,17 +265,15 @@ try {
         ]);
         await page.close();
         await assert.rejects(fs.access(path.join(app, 'FONT.BIN')), { code: 'ENOENT' });
-        const html = await fs.readFile(path.join(dir, 'install.html'), 'utf8');
-        const embedded = JSON.parse(/id="rainy75-release-bundle"[^>]*>([^<]+)/.exec(html)[1]);
         assert.equal(embedded.font, undefined);
       }
     } finally {
       await gui.close();
     }
-    if (edition.layout !== null) await checkBridge(app, edition, path.join(scratch, name));
+    if (edition.layout !== null) await checkBridge(app, edition, path.join(scratch, name), nodeExecutable);
     console.log('Verified:', name);
   }
 } finally {
   await browser.close();
-  await fs.rm(scratch, { recursive: true, force: true });
+  await fs.rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

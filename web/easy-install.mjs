@@ -10,9 +10,11 @@ const edition = payload?.edition;
 const local = location.hostname === '127.0.0.1';
 const lyrics = edition?.layout !== null;
 const bongo = edition?.id === 'bongocat';
+const offline = edition?.offline === true && !lyrics && location.protocol === 'file:';
 const action = $('action');
 const background = $('background');
 const removeFont = $('remove-font');
+const offlineReady = $('offline-ready');
 let probe, runner, ready, busy = false;
 let primary = connect;
 let backgroundStatus = {};
@@ -42,6 +44,7 @@ async function perform(task) {
   if (busy || !task) return;
   busy = action.disabled = background.disabled = true;
   removeFont.disabled = true;
+  offlineReady.disabled = true;
   $('error').hidden = true;
   try {
     await task();
@@ -50,6 +53,7 @@ async function perform(task) {
   } finally {
     busy = action.disabled = background.disabled = false;
     removeFont.disabled = Boolean(runner);
+    offlineReady.disabled = Boolean(runner);
   }
 }
 
@@ -79,19 +83,27 @@ async function stopBackground() {
   say('后台已暂停。可以连接键盘。');
 }
 
-async function deleteScreenFont() {
-  if (runner) throw new Error('请先完成当前安装。');
+function requireIdleBackground() {
+  if (offline && !offlineReady.checked) {
+    throw new Error('退出 WOBHub 和歌词后台后，请勾选页面上的确认项。');
+  }
   if (backgroundStatus.running || backgroundStatus.unreachable) {
     throw new Error('请先暂停歌词同步。');
   }
+}
+
+async function deleteScreenFont() {
+  if (runner) throw new Error('请先完成当前安装。');
+  requireIdleBackground();
   if (!window.confirm('删除屏内字库后，屏幕将无法显示歌词。确定仅删除 FONT.BIN 吗？')) return;
 
   let client;
   try {
     client = await AppClient.connect();
-    const status = await api('status');
-    updateBackground(status);
-    if (status.running || status.unreachable) throw new Error('请先暂停歌词同步。');
+    if (local) {
+      updateBackground(await api('status'));
+      requireIdleBackground();
+    }
 
     const list = async () => (await client.listFiles()).find(file => file.name.toUpperCase() === 'FONT.BIN');
     if (!await list()) {
@@ -159,9 +171,7 @@ async function loadBundle(baseline) {
 }
 
 async function connect() {
-  if (backgroundStatus.running || backgroundStatus.unreachable) {
-    throw new Error('请先暂停歌词同步，再连接键盘。');
-  }
+  requireIdleBackground();
   await probe?.client?.close();
   probe = ready = null;
   say('正在读取键盘。初次连接可能需要几秒。');
@@ -262,11 +272,12 @@ if (edition) {
   document.title = `${edition.title} · Rainy75 V2`;
   $('preview').src = edition.preview;
   if (lyrics) $('intro').textContent += ' 歌词通过 Windows 电脑同步。';
-  if (!local) say('请双击压缩包内的「点我安装.cmd」打开安装器。');
+  if (!local && !offline) say('请双击压缩包内的「点我安装.cmd」打开安装器。');
   else if (!navigator.hid) say('请复制当前地址，用桌面版 Chrome 或 Edge 打开。');
   else {
     try {
-      updateBackground(await api('status'));
+      if (local) updateBackground(await api('status'));
+      $('offline-check').hidden = !offline;
       action.disabled = false;
       $('maintenance').hidden = false;
       removeFont.disabled = false;

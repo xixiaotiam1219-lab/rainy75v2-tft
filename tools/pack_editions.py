@@ -108,7 +108,7 @@ def package_zip(directory, target):
     print(target, flush=True)
 
 
-def write_launcher(directory):
+def write_launcher(directory, *, lightweight, lyric):
     # Keep batch commands and referenced filenames ASCII under every cmd code page.
     script = (
         '@echo off\n'
@@ -129,22 +129,49 @@ def write_launcher(directory):
         'pause\n'
         'exit /b 1\n'
     )
+    if lightweight and lyric:
+        # A parent PowerShell 7 can pass a module path incompatible with Windows PowerShell.
+        script = (
+            '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n'
+            'set "PSModulePath="\n'
+            '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass '
+            '-File "%~dp0app\\desktop\\edition-bootstrap.ps1"\n'
+            'if not errorlevel 1 exit /b 0\n'
+            'pause\nexit /b 1\n'
+        )
+    elif lightweight:
+        script = (
+            '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n'
+            'if exist "%~dp0install.html" (\n'
+            '  start "" "%~dp0install.html"\n'
+            '  exit /b\n'
+            ')\n'
+            'echo Installer files are missing. Extract the entire ZIP before running this file.\n'
+            'pause\nexit /b 1\n'
+        )
     (directory / '点我安装.cmd').write_bytes(script.replace('\n', '\r\n').encode('ascii'))
 
 
-def write_edition(output, frozen, firmware, font, edition, bongo=None):
+def write_edition(output, frozen, firmware, font, edition, bongo=None, *, lightweight=False):
     name, title, layout, preview = edition
     lyric = layout is not None
     directory = output / name
     app = directory / 'app'
     runtime = frozen / 'Windows便携后台'
-    copy_named(runtime / 'runtime', app / 'runtime', ('node.exe',))
-    copy_named(ROOT / 'desktop', app / 'desktop', COMMON + (PLAYER if lyric else ()))
+    directory.mkdir()
+    if not lightweight:
+        copy_named(runtime / 'runtime', app / 'runtime', ('node.exe',))
     settings = {'format': FORMAT, 'id': name, 'title': title, 'layout': layout}
-    (app / 'edition.json').write_text(json.dumps(settings, ensure_ascii=False), 'utf8')
+    if lyric or not lightweight:
+        copy_named(ROOT / 'desktop', app / 'desktop', COMMON + (PLAYER if lyric else ()))
+        (app / 'edition.json').write_text(json.dumps(settings, ensure_ascii=False), 'utf8')
+    else:
+        settings['offline'] = True
     excluded = ('ipsBongo',) if lyric else ('ipsLyrics',) if bongo else ('ipsLyrics', 'ipsBongo')
     fw = {key: value for key, value in firmware.items() if key not in excluded}
     if lyric:
+        if lightweight:
+            copy_named(ROOT / 'desktop', app / 'desktop', ('edition-bootstrap.ps1',))
         shutil.copyfile(ROOT / 'desktop/edition-control.html', app / 'desktop/control.html')
         copy_named(runtime / 'app', app, ('FONT.BIN', 'FONT-NOTICE.txt', 'OFL-1.1.txt'))
         if (app / 'FONT.BIN').read_bytes() != font:
@@ -154,12 +181,13 @@ def write_edition(output, frozen, firmware, font, edition, bongo=None):
         gif = waiting_gif(fw['ipsLyrics']['manifest']['themeColors'])
     elif bongo:
         gif = bongo
-        for key, entry in fw.items():
-            image_dir = directory / '固件' / key
-            image_dir.mkdir(parents=True)
-            (image_dir / 'firmware.bin').write_bytes(image_bytes(entry, key))
-            (image_dir / 'manifest.json').write_text(json.dumps(entry['manifest'], indent=2) + '\n', 'utf8')
-        (directory / '固件' / 'S1.GIF').write_bytes(gif)
+        if not lightweight:
+            for key, entry in fw.items():
+                image_dir = directory / '固件' / key
+                image_dir.mkdir(parents=True)
+                (image_dir / 'firmware.bin').write_bytes(image_bytes(entry, key))
+                (image_dir / 'manifest.json').write_text(json.dumps(entry['manifest'], indent=2) + '\n', 'utf8')
+            (directory / '固件' / 'S1.GIF').write_bytes(gif)
     else:
         gif = (frozen / '固件与素材/assets/robot-pink.gif').read_bytes()
     png = base64.b64encode((ROOT / 'assets' / preview).read_bytes()).decode('ascii')
@@ -173,25 +201,34 @@ def write_edition(output, frozen, firmware, font, edition, bongo=None):
     html = bundle_html(ROOT / 'web/easy-install.html', bundle)
     verify_release_html(html, require_bundle_payload=False)
     (directory / 'install.html').write_text(html, 'utf8')
-    write_launcher(directory)
-    extra = ('NodeJS-LICENSE.txt',) + (('netease-elog-MIT.txt', 'node-hid-LICENSE.txt', 'Noto-OFL-1.1.txt') if lyric else ())
+    write_launcher(directory, lightweight=lightweight, lyric=lyric)
+    extra = ('NodeJS-LICENSE.txt',) if lyric or not lightweight else ()
+    if lyric:
+        extra += ('netease-elog-MIT.txt', 'node-hid-LICENSE.txt', 'Noto-OFL-1.1.txt')
     notices(directory, frozen, extra)
     if bongo and fw['ipsBongo']['manifest']['petIdentity'] == 0x4247:
         copy_named(ROOT / 'licenses', directory / 'licenses',
                    ('ayangweb-BongoCat-Apache-2.0.txt', 'BONGO-ART-NOTICE.txt'))
     (directory / '使用说明.md').write_text(
         f'# {title}\n\n'
-        '1. 解压整个 ZIP，双击 **点我安装.cmd**。\n'
-        '2. 用 USB 线连接键盘，切到有线档，退出 WOBHub。\n'
-        '3. 点 **开始安装**。弹窗出现时选页面提示的设备，等待安装完成。\n\n'
+        + ('1. 解压 ZIP，用 Chrome 或 Edge 打开 **install.html**，也可以双击 **点我安装.cmd**。\n'
+           if lightweight and not lyric else '1. 解压整个 ZIP，双击 **点我安装.cmd**。\n')
+        + '2. 用 USB 线连接键盘，切到有线档，退出 WOBHub 和歌词后台。\n'
+        + ('3. 在页面勾选确认项，点 **开始安装**。\n' if lightweight and not lyric
+           else '3. 点 **开始安装**。\n')
+        + '弹窗出现时选页面提示的设备，等待安装完成。\n\n'
+        + ('首次启动会校验并缓存 Node.js 运行时，本机没有匹配版本时才会下载。五种歌词版式共享同一份缓存。'
+           '如需离线准备，把官方 node-v24.11.0-win-x64.zip 放到 install.html 旁。'
+           '[Node.js 下载](https://nodejs.org/dist/v24.11.0/node-v24.11.0-win-x64.zip)\n\n'
+           if lightweight and lyric else '')
         + ('安装结束后播放 QQ 音乐或网易云音乐。歌词需要 Windows 后台和 USB 有线连接，网页可以关闭。'
            '以后通过「启动歌词同步」直接启动，可在「歌词设置」开启登录自启。\n\n' if lyric else
            '安装后可关闭安装窗口。桌宠和按键页由键盘自行运行。\n\n')
-        + ('本包附带三个对应版本的主控固件、白猫屏幕固件和 S1.GIF。\n\n' if bongo else '')
+        + ('安装页已内置三个对应版本的主控固件、白猫屏幕固件和 S1.GIF。\n\n' if bongo else '')
         + '若要清理旧歌词字库，可在刷桌宠版前打开页面底部「删除屏内字库」。\n\n'
           '安装会替换小屏第 1 个 GIF。若小屏仍是原厂界面，暂停歌词同步后在 WOBHub 选 GIF 槽位 1，再退出 WOBHub。\n'
           '安装中断时保持 USB 供电，在原窗口点「再试这一步」。若已关闭窗口且只看到升级设备，'
-          '请按[固件包和恢复说明](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/tag/v0.2.0-alpha.10)处理。\n', 'utf8')
+          '请按[固件包和恢复说明](https://github.com/xixiaotiam1219-lab/rainy75v2-tft/releases/latest)处理。\n', 'utf8')
     package_zip(directory, output / f'rainy75v2-{name}-windows-x64.zip')
 
 
@@ -215,7 +252,7 @@ def load_firmware(frozen, main071):
     return firmware, restore
 
 
-def write_firmware(output, frozen, main071, firmware, restore):
+def write_firmware(output, frozen, main071, firmware, restore, *, bongo_gif=None):
     directory = output / 'firmware'
     for group, images in [('定制固件', firmware), ('恢复固件', restore)]:
         for key, entry in images.items():
@@ -224,15 +261,23 @@ def write_firmware(output, frozen, main071, firmware, restore):
             (folder / 'firmware.bin').write_bytes(image_bytes(entry, key))
             (folder / 'manifest.json').write_text(json.dumps(entry['manifest'], indent=2) + '\n', 'utf8')
     notices(directory, frozen)
+    if bongo_gif is not None:
+        (directory / '定制固件/ipsBongo/S1.GIF').write_bytes(bongo_gif)
+        if firmware['ipsBongo']['manifest']['petIdentity'] == 0x4247:
+            copy_named(ROOT / 'licenses', directory / 'licenses',
+                       ('ayangweb-BongoCat-Apache-2.0.txt', 'BONGO-ART-NOTICE.txt'))
     pack_clock_page(main071, directory / 'Rainy75V2-0.71-更新与校频.html')
     (directory / '固件使用说明.md').write_text(
         '# 定制固件与恢复\n\n'
         '| 目录 | 用途 |\n|---|---|\n'
         '| main063beta1 | 0.63-beta1 键盘主控 |\n| main064 | 0.64 键盘主控 |\n'
         '| main071 | 0.71 键盘主控 V7.2 |\n| ipsBase | 桌宠与按键屏幕，亦用于核对屏幕芯片 |\n'
-        '| ipsLyrics | 1024KiB／系列 13 屏幕使用的歌词固件 |\n\n'
+        '| ipsLyrics | 1024KiB／系列 13 屏幕使用的歌词固件 |\n'
+        + ('| ipsBongo | 1024KiB／系列 13 屏幕使用的 Bongo Cat 固件及对应 S1.GIF |\n'
+           if bongo_gif is not None else '')
+        + '\n'
         '手动写入时用仓库网页工作台，选择同一目录的 firmware.bin 和 manifest.json。'
-        '从出厂状态装歌词时，先用 ipsBase 核对芯片，再写 ipsLyrics。'
+        '从出厂状态装歌词或 Bongo Cat 时，先用 ipsBase 核对芯片型号和容量。'
         '桌宠素材、歌词字库和电脑后台请使用相应的一键安装包。\n\n'
         '0.71 键盘也可打开随附单文件网页，更新主控、校时或校频。'
         '恢复时使用对应出厂版本。键盘 IAP 是 0x3079、屏幕 IAP 是 0x3078；未知主控版本请先确认。\n\n'
@@ -248,6 +293,8 @@ def main():
     parser.add_argument('--bongo-dir', type=Path, help='Pack just Bongo Cat from this verified build')
     parser.add_argument('--bongo-preview', type=Path, help='Path to this build’s 320×172 idle preview PNG')
     parser.add_argument('--all-editions', action='store_true', help='Add the six standard packages to the public Bongo Cat release')
+    parser.add_argument('--lightweight', action='store_true',
+                        help='Produce offline screen installers and lyrics packages with a shared runtime')
     parser.add_argument('--mver-art', '--local-art', dest='mver_art', action='store_true',
                         help='Package the verified Bongo Cat build that uses the Mver skin')
     args = parser.parse_args()
@@ -259,6 +306,7 @@ def main():
     if (args.mver_art or args.all_editions) and not args.bongo_dir:
         parser.error('--mver-art and --all-editions require --bongo-dir')
     args.out.mkdir(parents=True, exist_ok=False)
+    bongo_gif = None
     if args.bongo_dir:
         build = args.bongo_dir
         entry = _load_target_entry(build, 'rainy75v2-ips.bin')
@@ -290,12 +338,19 @@ def main():
                 expected_pixels = '312ff5e9089592c385fc3c8cce2deb6ac7e7baddd6a1e07b43543b8229460eba'
                 if screenshot.size != (320, 172) or sha256_bytes(screenshot.convert('RGB').tobytes()) != expected_pixels:
                     raise ValueError('Bongo Cat preview does not match the verified Mver skin')
-        write_edition(args.out, args.public, firmware, font, ('bongocat', 'Bongo Cat 白猫按键版', None, preview), gif)
+        write_edition(args.out, args.public, firmware, font, ('bongocat', 'Bongo Cat 白猫按键版', None, preview), gif,
+                      lightweight=args.lightweight)
         if not args.all_editions:
             return
-    write_firmware(args.out, args.public, args.main071, {k: v for k, v in firmware.items() if k != 'ipsBongo'}, restore)
+        if args.lightweight:
+            bongo_gif = gif
+    raw_images = firmware if bongo_gif is not None else {k: v for k, v in firmware.items() if k != 'ipsBongo'}
+    write_firmware(args.out, args.public, args.main071, raw_images, restore, bongo_gif=bongo_gif)
     for edition in EDITIONS:
-        write_edition(args.out, args.public, firmware, font, edition)
+        write_edition(args.out, args.public, firmware, font, edition, lightweight=args.lightweight)
+    if args.lightweight:
+        checksums = ''.join(f'{sha256_file(file)} *{file.name}\n' for file in sorted(args.out.glob('*.zip')))
+        (args.out / 'SHA256SUMS.txt').write_text(checksums, 'utf8')
 
 
 if __name__ == '__main__':
